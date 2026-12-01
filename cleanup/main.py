@@ -1,5 +1,5 @@
 import functions_framework
-import vpc, gke, sa, vertex, sql, gcs, iam
+import vpc, gke, sa, vertex, sql, gcs
 
 
 @functions_framework.http
@@ -21,5 +21,4 @@ def vpc_cleanup(request):
     vertex.run(project_id)
     sql.run(project_id)
     gcs.run(hours)
-    iam.run(project_id)
     return "done"

@@ -1,11 +1,12 @@
-from google.cloud import compute_v1
+from google.cloud import compute_v1, resourcemanager_v3
+from googleapiclient import discovery
 import time
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 
 def filter_networks(networks, hours):
-    ci_network = lambda name: re.match(r".*ml-.*-true$", name) or re.match(r".*ml-.*-false$", name)
+    ci_network = lambda name: re.match(r"^(ml|sec)-", name)
 
     def check_creation_timestamp(creation_timestamp):
         creation_datetime = datetime.fromisoformat(creation_timestamp)
@@ -33,10 +34,58 @@ def run(project_id: str, hours: int) -> None:
     networks = network_client.list(request=network_list_request)
     filtered_networks = filter_networks(networks, hours)
 
+    project_number = resourcemanager_v3.ProjectsClient().get_project(
+        name=f"projects/{project_id}"
+    ).name.split("/")[-1]
+
     print(f"Networks to delete: {len(filtered_networks)}")
     for network in filtered_networks:
+        if not delete_psa_connection(project_number, network):
+            continue
         delete_network_resources(project_id, network)
     print("Deletion process completed.")
+
+
+def delete_psa_connection(project_number, network) -> bool:
+    """
+    Deletes the network's Private Services Access connection, if it has one.
+    Deleting the network or its peering instead would orphan the connection.
+
+    Returns:
+        False if the connection is still there, so the network must be kept.
+    """
+    service = discovery.build("servicenetworking", "v1", cache_discovery=False)
+    consumer_network = f"projects/{project_number}/global/networks/{network.name}"
+    try:
+        connections = service.services().connections().list(
+            parent="services/servicenetworking.googleapis.com",
+            network=consumer_network,
+        ).execute().get("connections", [])
+        if not connections:
+            return True
+
+        print(f"({network.name}) Deleting PSA connection")
+        operation = service.services().connections().deleteConnection(
+            name="services/servicenetworking.googleapis.com/connections/servicenetworking-googleapis-com",
+            body={"consumerNetwork": consumer_network},
+        ).execute()
+        start_time = time.time()
+        while not operation.get("done") and time.time() - start_time < 5*60:
+            print(f"({network.name}) Waiting PSA connection deletion...")
+            time.sleep(10)
+            operation = service.operations().get(name=operation["name"]).execute()
+        if operation.get("done") and "error" not in operation:
+            print(f"({network.name}) PSA connection is deleted")
+            return True
+        error = operation.get("error", "timed out")
+    except Exception as e:
+        error = e
+
+    # Cloud SQL keeps using the connection for up to 4 days after its instance is deleted.
+    age = datetime.now(timezone.utc) - datetime.fromisoformat(network.creation_timestamp)
+    level = "WARNING" if age > timedelta(days=7) else "INFO"
+    print(f"({network.name}) {level}: keeping network, PSA connection not deleted (age {age.days}d): {error}")
+    return False
 
 
 def delete_network_resources(project_id, network) -> None:
@@ -79,25 +128,7 @@ def delete_network_resources(project_id, network) -> None:
         except Exception as e:
             print(f"({network.name}) Error deleting subnetwork {subnet_name}: {e}")
     
-    # 2. Remove peering
-    print(f"({network.name}) Deleting peering")
-    try:
-        request = compute_v1.RemovePeeringNetworkRequest(
-            network=network.name,
-            project=project_id,
-        )
-        peering_removal = network_client.remove_peering(request=request)
-        print(f"({network.name}) Peering removal initiated.")
-        start_time = time.time()
-        while peering_removal.status != compute_v1.types.Operation.Status.DONE and time.time() - start_time < 1*60:
-            print(f"({network.name}) Waiting peering deletion...")
-            time.sleep(5)
-        print(f"({network.name}) Peering is removed")
-    except Exception as e:
-        print(f"({network.name}) Error deleting peering: {e}")
-
-    
-    # 3. Delete Global Addresses
+    # 2. Delete Global Addresses
     address_list_request = compute_v1.ListGlobalAddressesRequest(project=project_id)
     addresses = global_address_client.list(request=address_list_request)
     filtered_addresses = list(filter(
@@ -122,7 +153,7 @@ def delete_network_resources(project_id, network) -> None:
         except Exception as e:
             print(f"({network.name}) Error deleting global address {address.name}: {e}")
     
-    # 4. Delete Global Routes
+    # 3. Delete Global Routes
     list_routes_request = compute_v1.ListRoutesRequest(project=project_id)
     routes = route_client.list(request=list_routes_request)
     filtered_routes = list(filter(
@@ -147,7 +178,7 @@ def delete_network_resources(project_id, network) -> None:
         except Exception as e:
             print(f"({network.name}) Error deleting global route {route.name}: {e}")
 
-    # 5. Delete Firewall Rules
+    # 4. Delete Firewall Rules
     firewall_list_request = compute_v1.ListFirewallsRequest(project=project_id)
     firewalls = firewall_client.list(request=firewall_list_request)
     filtered_firewalls = list(filter(
@@ -172,7 +203,7 @@ def delete_network_resources(project_id, network) -> None:
         except Exception as e:
             print(f"({network.name}) Error deleting firewall rules {firewall.name}: {e}")
 
-    # 6. Delete the VPC Network
+    # 5. Delete the VPC Network
     print(f"({network.name}) Delete the network: {network.name}")
     try:
         delete_network_request = compute_v1.DeleteNetworkRequest(
