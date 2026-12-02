@@ -58,6 +58,6 @@ def run(project_id: str, hours: int):
             zone="-",
         )
         response = gke_client.list_clusters(request=request)
-        clusters = filter_clusters(response.clusters, hours)
+        clusters, _ = filter_clusters(response.clusters, hours)
     
     return sas_to_save
