@@ -72,6 +72,7 @@ steps:
     -var=project_id=$PROJECT_ID \
     -var=network_name=ml-$SHORT_SHA-$_PR_NUMBER-$_BUILD_ID-$_AUTOPILOT_CLUSTER  \
     -var=subnetwork_name=ml-$SHORT_SHA-$_PR_NUMBER-$_BUILD_ID-$_AUTOPILOT_CLUSTER  \
+    -var=psa_deletion_policy=DELETE \
     -var=subnetwork_region=$_REGION \
     -var=cluster_name=ml-$SHORT_SHA-$_PR_NUMBER-$_BUILD_ID-cluster \
     -var=autopilot_cluster=$_AUTOPILOT_CLUSTER \
@@ -590,13 +591,19 @@ steps:
     -var=project_id=$PROJECT_ID \
     -var=network_name=ml-$SHORT_SHA-$_PR_NUMBER-$_BUILD_ID-$_AUTOPILOT_CLUSTER  \
     -var=subnetwork_name=ml-$SHORT_SHA-$_PR_NUMBER-$_BUILD_ID-$_AUTOPILOT_CLUSTER  \
+    -var=psa_deletion_policy=DELETE \
     -var=subnetwork_region=$_REGION \
     -var=cluster_name=ml-$SHORT_SHA-$_PR_NUMBER-$_BUILD_ID-cluster \
     -var=autopilot_cluster=$_AUTOPILOT_CLUSTER \
     -var=cluster_location=$_REGION \
     -var='cpu_pools=[{initial_node_count=2,name="cpu-pool",machine_type="n1-standard-16",autoscaling=true,min_count=1,max_count=3,disk_size_gb=100,disk_type="pd-standard",}]' \
     -var='gpu_pools=[{initial_node_count=2,name="gpu-pool",machine_type="g2-standard-24",autoscaling=true,min_count=1,max_count=3,disk_size_gb=100,disk_type="pd-balanced",accelerator_count=2,accelerator_type="nvidia-l4",gpu_driver_version="DEFAULT",}]' \
-    -auto-approve -no-color
+    -auto-approve -no-color || {
+      # Destroy stops at the network while Cloud SQL still holds its PSA connection; that is expected.
+      if terraform state list | grep -v -e '^module\.custom-network\[0\]\.' -e '^data\.' -e '\.data\.'; then
+        exit 1
+      fi
+    }
   allowFailure: true
   waitFor: ['cleanup ray cluster', 'cleanup jupyterhub', 'cleanup rag']
 
