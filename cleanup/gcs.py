@@ -14,6 +14,7 @@ def check_bucket_name(bucket_name):
         "gke-aieco-jupyter-",
         "gke-aieco-rag-",
         "gke-aieco-flowise-",
+        "gke-aieco-sec-",
     ]
     for bucket_prefix in bucket_prefixes:
         if bucket_name.startswith(bucket_prefix):
@@ -21,11 +22,13 @@ def check_bucket_name(bucket_name):
     return False
 
 def delete_bucket(bucket_name):
-    """Deletes a bucket. The bucket must be empty."""
+    """Deletes a bucket and everything in it."""
 
     storage_client = storage.Client()
 
     bucket = storage_client.get_bucket(bucket_name)
+    for blob in bucket.list_blobs(versions=True):
+        blob.delete()
     bucket.delete()
 
     print(f"Bucket {bucket.name} deleted")
