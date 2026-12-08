@@ -17,8 +17,8 @@ def vpc_cleanup(request):
     hours = 4
     sas_to_save = gke.run(project_id, hours)
     sa.run(project_id, sas_to_save)
+    sql.run(project_id, hours)
     vpc.run(project_id, hours)
     vertex.run(project_id)
-    sql.run(project_id)
     gcs.run(hours)
     return "done"
