@@ -1,23 +1,33 @@
+import re
+from datetime import datetime, timedelta, timezone
+
 from googleapiclient import discovery
+from googleapiclient.errors import HttpError
 from oauth2client.client import GoogleCredentials
 from google.cloud import container_v1beta1
 
-
-def gke_cluster_exists(subname: str, clusters: list) -> list:
-    short_sha, build_id = subname.split("-")
-    ci_clusters = list(filter(lambda cluster: short_sha in cluster.name and build_id in cluster.name, clusters))
-    return ci_clusters
-
-def delete_sql_instance(project_id, instance):
-    credentials = GoogleCredentials.get_application_default()
-
-    service = discovery.build('sqladmin', 'v1beta4', credentials=credentials)
-    request = service.instances().delete(project=project_id, instance=instance)
-    response = request.execute()
-    print(response)
+# CI instance names end in <short sha>-<build id>: pgvector-instance-*, pgvector-sec-* and ml-<tutorial>-*.
+CI_INSTANCE = re.compile(r"^(pgvector-instance|pgvector-sec|ml-[a-z0-9-]+)-([0-9a-f]{7})-([0-9a-f]{8})$")
 
 
-def run(project_id):
+def gke_cluster_exists(short_sha: str, build_id: str, clusters: list) -> list:
+    return [cluster.name for cluster in clusters if short_sha in cluster.name and build_id in cluster.name]
+
+
+def is_old(create_time: str, hours: int) -> bool:
+    created = datetime.fromisoformat(create_time.replace("Z", "+00:00"))
+    return datetime.now(timezone.utc) - created > timedelta(hours=hours)
+
+
+def delete_sql_instance(service, project_id, instance):
+    try:
+        service.instances().delete(project=project_id, instance=instance).execute()
+        print(f"Deleted sql instance: {instance}")
+    except HttpError as e:
+        print(f"Error deleting sql instance {instance}: {e}")
+
+
+def run(project_id: str, hours: int):
     credentials = GoogleCredentials.get_application_default()
     service = discovery.build('sqladmin', 'v1beta4', credentials=credentials)
     sql_request = service.instances().list(project=project_id)
@@ -31,17 +41,18 @@ def run(project_id):
 
     while sql_request is not None:
         sql_response = sql_request.execute()
-        if not sql_response.get("items", None):
-            return
-        for database_instance in sql_response['items']:
-            instance = database_instance["serverCaCert"]["instance"]
-            if not instance.startswith("pgvector-instance-"):
+        for database_instance in sql_response.get("items", []):
+            instance = database_instance["name"]
+            match = CI_INSTANCE.match(instance)
+            if not match:
                 continue
-            gke_cluster_name = gke_cluster_exists(instance[len("pgvector-instance-") + 1:], gke_response.clusters)
-            if len(gke_cluster_name) == 0:
-                delete_sql_instance(project_id, instance)
-                print(f"Deleted sql instance: {instance}")
-            else:
-                print(f"Skip sql instance {instance}, since there is a GKE cluster: {gke_cluster_name}")
+            if not is_old(database_instance["createTime"], hours):
+                print(f"Skip sql instance {instance}, since it's age under {hours} hours.")
+                continue
+            clusters = gke_cluster_exists(match.group(2), match.group(3), gke_response.clusters)
+            if clusters:
+                print(f"Skip sql instance {instance}, since there is a GKE cluster: {clusters}")
+                continue
+            delete_sql_instance(service, project_id, instance)
 
         sql_request = service.instances().list_next(previous_request=sql_request, previous_response=sql_response)
